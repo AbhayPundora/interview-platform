@@ -13,10 +13,9 @@ export async function createSession(req, res) {
         .json({ message: "Problem and Difficulty are required" });
     }
 
-    // generate a unique call id for stream video
     const callId = `session_${Date.now()}_${Math.random().toString(36).substring(7)}`;
 
-    // create session in db
+    // 1. Create session in DB
     const session = await Session.create({
       problem,
       difficulty,
@@ -24,22 +23,34 @@ export async function createSession(req, res) {
       callId,
     });
 
-    // create stream video call
-    await streamClient.video.call("default", callId).getOrCreate({
-      data: {
+    // 2. Create Stream resources — rollback DB if anything fails
+    try {
+      // Stream video call
+      await streamClient.video.call("default", callId).getOrCreate({
+        data: {
+          created_by_id: clerkId,
+          custom: { problem, difficulty, sessionId: session._id.toString() },
+        },
+      });
+
+      // Upsert user before creating chat channel
+      await chatClient.upsertUsers([{ id: clerkId }]);
+
+      // Stream chat channel
+      const channel = chatClient.channel("messaging", callId, {
+        name: `${problem} Session`,
         created_by_id: clerkId,
-        custom: { problem, difficulty, sessionId: session._id.toString() },
-      },
-    });
-
-    // chat messaging
-    const channel = chatClient.channel("messaging", callId, {
-      name: `${problem} Session`,
-      created_by_id: clerkId,
-      members: [callId],
-    });
-
-    await channel.create();
+        members: [clerkId],
+      });
+      await channel.create();
+    } catch (streamError) {
+      // Rollback DB entry to avoid orphaned sessions
+      await Session.findByIdAndDelete(session._id);
+      console.log("Stream error, session rolled back:", streamError.message);
+      return res
+        .status(500)
+        .json({ message: "Failed to create session resources" });
+    }
 
     res.status(201).json({ session });
   } catch (error) {
@@ -52,6 +63,7 @@ export async function getActiveSessions(_, res) {
   try {
     const sessions = await Session.find({ status: "active" })
       .populate("host", "name profileImage email clerkId")
+      .populate("participant", "name profileImage email clerkId")
       .sort({ createdAt: -1 })
       .limit(20);
 
