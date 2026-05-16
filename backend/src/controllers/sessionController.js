@@ -185,3 +185,32 @@ export async function endSession(req, res) {
     res.status(500).json({ message: "Internal Server Error" });
   }
 }
+
+export async function leaveSession(req, res) {
+  try {
+    const { id } = req.params;
+    const userId = req.user._id;
+    const clerkId = req.user.clerkId;
+
+    const session = await Session.findById(id);
+    if (!session) return res.status(404).json({ message: "Session not found" });
+
+    // only the participant can leave (host ends the session)
+    if (session.participant?.toString() !== userId.toString()) {
+      return res.status(403).json({ message: "You are not the participant" });
+    }
+
+    // remove participant from DB
+    session.participant = null;
+    await session.save();
+
+    // remove from stream chat channel
+    const channel = chatClient.channel("messaging", session.callId);
+    await channel.removeMembers([clerkId]);
+
+    res.status(200).json({ message: "Left session successfully" });
+  } catch (error) {
+    console.log("Error in leaveSession controller:", error.message);
+    res.status(500).json({ message: "Internal Server Error" });
+  }
+}
